@@ -1,0 +1,26 @@
+# Local user data & Excel backups (never commit personal finances)
+/data/
+*.xlsx
+*.xls
+
+# Build & packaging outputs
+node_modules/
+dist/
+dist_app/
+build_app/
+*.tsbuildinfo
+
+# Python cache & tests
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Secrets & local OS files
+.env
+.env.*
+*.lnk
+*.log
+.DS_Store
+Thumbs.db
