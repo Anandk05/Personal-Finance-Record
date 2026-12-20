@@ -64,7 +64,7 @@ pip install -r requirements.txt
 ### 2. Build Frontend & Launch Desktop App
 ```powershell
 npm run build
-python desktop.py
+python "Personal Finance Record.py"
 ```
 
 ### 3. Optional Browser Dev Mode

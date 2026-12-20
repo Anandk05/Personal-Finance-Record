@@ -13,7 +13,7 @@ from typing import Any
 import openpyxl
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -293,6 +293,38 @@ if DIST_DIR.exists():
         if full_path and candidate.is_file():
             return FileResponse(candidate)
         return FileResponse(DIST_DIR / "index.html")
+else:
+
+    @app.get("/")
+    def frontend_not_built() -> HTMLResponse:
+        """Show setup instructions when the frontend dist/ bundle has not been built yet."""
+        return HTMLResponse(
+            content="""<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Personal Finance Record — Build Required</title>
+    <style>
+      body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #060b16; color: #f1f5f9; font-family: system-ui, -apple-system, sans-serif; padding: 24px; }
+      .card { max-width: 520px; width: 100%; background: rgba(15, 29, 54, 0.85); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 16px; padding: 28px; box-shadow: 0 20px 45px rgba(0, 0, 0, 0.55); }
+      h1 { margin: 0 0 8px; font-size: 20px; color: #38bdf8; }
+      p { margin: 0 0 16px; line-height: 1.5; color: #cbd5e1; font-size: 14px; }
+      pre { margin: 0; padding: 14px; border-radius: 10px; background: #080f1e; border: 1px solid rgba(56, 189, 248, 0.22); color: #10b981; font-family: ui-monospace, Menlo, monospace; font-size: 13px; overflow-x: auto; }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <h1>Frontend Not Built Yet</h1>
+      <p>The <code>dist/</code> folder was not found. Build the frontend once from the project folder, then relaunch <strong>Personal Finance Record</strong>:</p>
+      <pre>npm install
+npm run build
+python "Personal Finance Record.py"</pre>
+    </div>
+  </body>
+</html>""",
+            status_code=200,
+        )
 
 
 if __name__ == "__main__":

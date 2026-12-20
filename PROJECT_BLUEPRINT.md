@@ -69,7 +69,7 @@ Budget Dashboard/
 |-- tests/
 |   +-- test_server.py (3749 B)
 |-- Anand Personal Finance.spec (1526 B)
-|-- desktop.py (3753 B)
+|-- Personal Finance Record.py (3753 B)
 |-- index.html (683 B)
 |-- package.json (586 B)
 |-- package-lock.json (99367 B)
@@ -82,7 +82,7 @@ Budget Dashboard/
 ```
 
 ### Exact Entry Points
-- **Desktop app launch (`.exe`):** `desktop.py` (`main()` spawns FastAPI/Uvicorn daemon thread on an ephemeral localhost port, waits for `/api/health`, opens `pywebview` window).
+- **Desktop app launch (`.exe`):** `Personal Finance Record.py` (`main()` spawns FastAPI/Uvicorn daemon thread on an ephemeral localhost port, waits for `/api/health`, opens `pywebview` window).
 - **HTTP/API backend:** `server.py` (`app = FastAPI(...)`, serves `/api/*` and static `dist/` SPA).
 - **Frontend HTML/mount:** `index.html` → `src/main.tsx`.
 - **Main UI shell & state management:** `src/App.tsx` (single React `useState<BudgetState | null>` store persisted via `commitState()` → `saveStateToServer()`). No Redux/Zustand/Context store is used.
@@ -155,7 +155,7 @@ No placeholder/stub cloud sync code exists. All buttons call real local endpoint
 *(CORS is configured with `allow_origins=["*"]`, `allow_methods=["*"]`, `allow_headers=["*"]`.)*
 
 ### Windows-Specific & Desktop-Only APIs
-- `desktop.py`:
+- `Personal Finance Record.py`:
   - `ctypes.windll.user32.SystemParametersInfoW(0x0030, ...)` (`SPI_GETWORKAREA`) for DPI-aware centered window bounds.
   - `ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("AnandKumar.PersonalFinance")` for Windows taskbar icon identity.
   - `pywebview` (`webview.create_window(...)`, `webview.start(..., icon=...)`) — relies on Edge WebView2 on Windows.
@@ -169,7 +169,7 @@ No placeholder/stub cloud sync code exists. All buttons call real local endpoint
 - `server.py:301`: `host="127.0.0.1", port=8765`
 - `vite.config.ts:10`: proxy target `http://127.0.0.1:8765` (dev server port `5173`)
 - `Start Budget Dashboard.bat:3-4`: `http://127.0.0.1:8765`
-- `desktop.py:57,86,95,99`: binds ephemeral `127.0.0.1:0` and connects to `http://127.0.0.1:{port}/api/health` and `http://127.0.0.1:{port}/`
+- `Personal Finance Record.py:57,86,95,99`: binds ephemeral `127.0.0.1:0` and connects to `http://127.0.0.1:{port}/api/health` and `http://127.0.0.1:{port}/`
 - `src/services/api.ts`: uses **relative** paths (`/api/health`, `/api/data`, `/api/xlsx/import`, `/api/xlsx/export`) — no hardcoded host or port in frontend code.
 - **Environment variables:** None used anywhere in the project.
 
@@ -189,7 +189,7 @@ No placeholder/stub cloud sync code exists. All buttons call real local endpoint
   - `assets/Anand Personal Finance.ico` (`149,569 B`, 7 embedded resolutions: `16×16`, `24×24`, `32×32`, `48×48`, `64×64`, `128×128`, `256×256`), extracted from `../ak_personal_finance_ico.zip`.
   - Referenced in:
     - `Anand Personal Finance.spec` (`datas=[('dist', 'dist'), ('assets', 'assets')]`, `icon='assets/Anand Personal Finance.ico'`)
-    - `desktop.py` (`get_icon_path()` → `webview.start(debug=False, icon=str(icon_path))`)
+    - `Personal Finance Record.py` (`get_icon_path()` → `webview.start(debug=False, icon=str(icon_path))`)
     - `Finance/Anand Personal Finance.lnk` & Desktop `Anand Personal Finance.lnk` (`IconLocation`)
 - **In parent `Finance/` folder (not bundled by the app):**
   - `ak_personal_finance_ico.zip` (`149,655 B`)
