@@ -1,4 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { App as CapApp } from '@capacitor/app';
+import { Capacitor } from '@capacitor/core';
 import {
   LayoutDashboard,
   ListOrdered,
@@ -19,13 +21,35 @@ import {
   Transaction,
 } from './types/budget';
 import { createEmptyState, createSampleState } from './data/defaults';
-import { formatMonthLabel, getAvailableMonths } from './utils/budgetMath';
 import {
-  exportToWorkbook,
-  importFromWorkbook,
+  formatMonthLabel,
+  getAvailableMonths,
+  getAvailableYears,
+  getLocalYearMonth,
+} from './utils/budgetMath';
+import { APP_VERSION } from './constants/appVersion';
+import {
+  downloadJsonBackup,
   loadInitialState,
+  parseJsonBackupFile,
   saveStateToServer,
 } from './services/api';
+import {
+  type CloudSyncStatus,
+  getCloudClientReady,
+  getCurrentSession,
+  getSavedSyncCursor,
+  signInCloud,
+  signOutCloud,
+  subscribeToAuthChanges,
+  syncWithCloud,
+} from './services/cloudSync';
+import {
+  mergeStates,
+  migrateState,
+  nowIso,
+  selectActiveState,
+} from './utils/sync';
 import { DashboardView } from './components/DashboardView';
 import { TransactionsView } from './components/TransactionsView';
 import { SavingsView } from './components/SavingsView';
@@ -55,15 +79,79 @@ export function App() {
   const [state, setState] = useState<BudgetState | null>(null);
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
   const [backendOnline, setBackendOnline] = useState(false);
-  const [xlsxExists, setXlsxExists] = useState(false);
   const [lightMode, setLightMode] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
 
+  const [cloudUserId, setCloudUserId] = useState<string | null>(null);
+  const [cloudEmail, setCloudEmail] = useState<string | null>(null);
+  const [cloudStatus, setCloudStatus] = useState<CloudSyncStatus>(
+    getCloudClientReady() ? 'signed_out' : 'unconfigured',
+  );
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [cloudError, setCloudError] = useState<string | null>(null);
+
   const [modalOpen, setModalOpen] = useState(false);
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
 
-  const currentYm = new Date().toISOString().slice(0, 7);
+  const modalOpenRef = useRef(modalOpen);
+  const activeTabRef = useRef(activeTab);
+  const toastTimerRef = useRef<number | null>(null);
+  const stateRef = useRef<BudgetState | null>(null);
+  const cloudUserIdRef = useRef<string | null>(null);
+  const syncTimerRef = useRef<number | null>(null);
+  const syncInFlightRef = useRef(false);
+  const pendingSyncRef = useRef(false);
+  useEffect(() => {
+    modalOpenRef.current = modalOpen;
+  }, [modalOpen]);
+  useEffect(() => {
+    activeTabRef.current = activeTab;
+  }, [activeTab]);
+  useEffect(() => {
+    stateRef.current = state;
+  }, [state]);
+  useEffect(() => {
+    cloudUserIdRef.current = cloudUserId;
+  }, [cloudUserId]);
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      if (syncTimerRef.current !== null) {
+        window.clearTimeout(syncTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    let disposed = false;
+    let cleanup: (() => void) | undefined;
+    CapApp.addListener('backButton', () => {
+      if (modalOpenRef.current) {
+        setModalOpen(false);
+        setEditingTx(null);
+      } else if (activeTabRef.current !== 'dashboard') {
+        setActiveTab('dashboard');
+      } else {
+        void CapApp.exitApp();
+      }
+    }).then((handle) => {
+      if (disposed) {
+        void handle.remove();
+      } else {
+        cleanup = () => void handle.remove();
+      }
+    });
+    return () => {
+      disposed = true;
+      cleanup?.();
+    };
+  }, []);
+
+  const currentYm = getLocalYearMonth();
   const [filters, setFilters] = useState<DashboardFilters>({
     periodMode: 'month',
     selectedMonth: currentYm,
@@ -76,12 +164,70 @@ export function App() {
     document.documentElement.classList.toggle('light', lightMode);
   }, [lightMode]);
 
+  const runCloudSync = async (
+    forceFullPull = false,
+    userIdOverride?: string,
+  ): Promise<void> => {
+    const uid = userIdOverride ?? cloudUserIdRef.current;
+    const localSnapshot = stateRef.current;
+    if (!uid || !localSnapshot || !getCloudClientReady()) return;
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setCloudStatus('offline');
+      return;
+    }
+
+    if (syncInFlightRef.current) {
+      pendingSyncRef.current = true;
+      return;
+    }
+
+    syncInFlightRef.current = true;
+    setCloudStatus('syncing');
+    setCloudError(null);
+    try {
+      const result = await syncWithCloud(localSnapshot, uid, forceFullPull);
+      setState(result.mergedState);
+      stateRef.current = result.mergedState;
+      void saveStateToServer(result.mergedState);
+      setLastSyncedAt(result.syncedAt);
+      setCloudStatus('synced');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Cloud sync failed';
+      setCloudError(msg);
+      setCloudStatus(
+        typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'error',
+      );
+    } finally {
+      syncInFlightRef.current = false;
+      if (pendingSyncRef.current) {
+        pendingSyncRef.current = false;
+        void runCloudSync(false);
+      }
+    }
+  };
+
+  const scheduleCloudSync = () => {
+    if (!cloudUserIdRef.current || !getCloudClientReady()) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setCloudStatus('offline');
+      return;
+    }
+    if (syncTimerRef.current !== null) {
+      window.clearTimeout(syncTimerRef.current);
+    }
+    syncTimerRef.current = window.setTimeout(() => {
+      syncTimerRef.current = null;
+      void runCloudSync(false);
+    }, 1500);
+  };
+
   useEffect(() => {
-    loadInitialState().then(({ state: loaded, backendOnline: online, xlsxExists: hasXlsx }) => {
+    loadInitialState().then(({ state: loaded, backendOnline: online }) => {
       setState(loaded);
+      stateRef.current = loaded;
       setBackendOnline(online);
-      setXlsxExists(hasXlsx);
-      const months = getAvailableMonths(loaded);
+      const months = getAvailableMonths(selectActiveState(loaded));
       if (months.length > 0) {
         setFilters((prev) => ({
           ...prev,
@@ -89,13 +235,84 @@ export function App() {
           selectedYear: months[0].slice(0, 4),
         }));
       }
+      if (cloudUserIdRef.current) {
+        void runCloudSync(true, cloudUserIdRef.current);
+      }
     });
   }, []);
 
+  useEffect(() => {
+    if (!getCloudClientReady()) return;
+    let active = true;
+
+    void getCurrentSession().then(async (session) => {
+      if (!active) return;
+      const user = session?.user ?? null;
+      if (user) {
+        setCloudUserId(user.id);
+        cloudUserIdRef.current = user.id;
+        setCloudEmail(user.email ?? null);
+        const cursor = await getSavedSyncCursor(user.id);
+        if (active) setLastSyncedAt(cursor);
+        if (stateRef.current) {
+          void runCloudSync(true, user.id);
+        }
+      } else {
+        setCloudStatus('signed_out');
+      }
+    });
+
+    const unsubscribe = subscribeToAuthChanges((user) => {
+      if (user) {
+        setCloudUserId(user.id);
+        cloudUserIdRef.current = user.id;
+        setCloudEmail(user.email ?? null);
+      } else {
+        setCloudUserId(null);
+        cloudUserIdRef.current = null;
+        setCloudEmail(null);
+        setCloudStatus('signed_out');
+      }
+    });
+
+    const onOnline = () => {
+      if (cloudUserIdRef.current) void runCloudSync(true);
+    };
+    const onOffline = () => {
+      if (cloudUserIdRef.current) setCloudStatus('offline');
+    };
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+
+    let appStateCleanup: (() => void) | undefined;
+    if (Capacitor.isNativePlatform()) {
+      void CapApp.addListener('appStateChange', ({ isActive }) => {
+        if (isActive && cloudUserIdRef.current) {
+          void runCloudSync(true);
+        }
+      }).then((handle) => {
+        if (!active) void handle.remove();
+        else appStateCleanup = () => void handle.remove();
+      });
+    }
+
+    return () => {
+      active = false;
+      unsubscribe();
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      appStateCleanup?.();
+    };
+  }, []);
+
   const showToast = (message: string) => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
     setToast(message);
-    window.setTimeout(() => {
-      setToast((prev) => (prev === message ? null : prev));
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
     }, 3500);
   };
 
@@ -103,16 +320,28 @@ export function App() {
     setState((prev) => {
       if (!prev) return prev;
       const next = updater(prev);
+      stateRef.current = next;
       void saveStateToServer(next);
       return next;
     });
+    scheduleCloudSync();
   };
 
-  const availableMonths = useMemo(() => (state ? getAvailableMonths(state) : []), [state]);
+  const activeState = useMemo(() => (state ? selectActiveState(state) : null), [state]);
+  const availableMonths = useMemo(
+    () => (activeState ? getAvailableMonths(activeState) : []),
+    [activeState],
+  );
+  const availableYears = useMemo(
+    () => getAvailableYears(availableMonths),
+    [availableMonths],
+  );
+  const isNative = Capacitor.isNativePlatform();
+  const safeAreaClass = isNative ? '' : 'ag-safe-area';
 
-  if (!state) {
+  if (!state || !activeState) {
     return (
-      <div className="ag-safe-area flex min-h-screen items-center justify-center bg-[#060b16]">
+      <div className={`${safeAreaClass} flex min-h-screen items-center justify-center bg-[#060b16]`}>
         <span className="ag-tabular text-sm text-cyan-400">
           [ BOOTING ] Loading Anand&apos;s Personal Finance...
         </span>
@@ -121,11 +350,12 @@ export function App() {
   }
 
   const handleSaveTransaction = (tx: Transaction) => {
+    const stamped: Transaction = { ...tx, updatedAt: nowIso(), deletedAt: null };
     commitState((prev) => {
-      const exists = prev.transactions.some((item) => item.id === tx.id);
+      const exists = prev.transactions.some((item) => item.id === stamped.id);
       const transactions = exists
-        ? prev.transactions.map((item) => (item.id === tx.id ? tx : item))
-        : [tx, ...prev.transactions];
+        ? prev.transactions.map((item) => (item.id === stamped.id ? stamped : item))
+        : [stamped, ...prev.transactions];
       return { ...prev, isDemoData: false, transactions };
     });
     setEditingTx(null);
@@ -133,95 +363,139 @@ export function App() {
   };
 
   const handleDeleteTransaction = (id: string) => {
+    const ts = nowIso();
     commitState((prev) => ({
       ...prev,
-      transactions: prev.transactions.filter((t) => t.id !== id),
+      transactions: prev.transactions.map((t) =>
+        t.id === id ? { ...t, deletedAt: ts, updatedAt: ts } : t,
+      ),
     }));
     showToast('Transaction removed');
   };
 
   const handleAddGoal = (goal: SavingsGoal) => {
+    const stamped: SavingsGoal = { ...goal, updatedAt: nowIso(), deletedAt: null };
     commitState((prev) => ({
       ...prev,
-      savingsGoals: [...prev.savingsGoals, goal],
+      savingsGoals: [...prev.savingsGoals, stamped],
     }));
     showToast('Savings goal added');
   };
 
   const handleUpdateGoal = (goal: SavingsGoal) => {
+    const stamped: SavingsGoal = { ...goal, updatedAt: nowIso(), deletedAt: null };
     commitState((prev) => ({
       ...prev,
-      savingsGoals: prev.savingsGoals.map((g) => (g.id === goal.id ? goal : g)),
+      savingsGoals: prev.savingsGoals.map((g) => (g.id === stamped.id ? stamped : g)),
     }));
   };
 
   const handleDeleteGoal = (id: string) => {
+    const ts = nowIso();
     commitState((prev) => ({
       ...prev,
-      savingsGoals: prev.savingsGoals.filter((g) => g.id !== id),
+      savingsGoals: prev.savingsGoals.map((g) =>
+        g.id === id ? { ...g, deletedAt: ts, updatedAt: ts } : g,
+      ),
     }));
   };
 
   const handleAddCategory = (cat: CategoryDef) => {
+    const ts = nowIso();
+    const stamped: CategoryDef = { ...cat, updatedAt: ts, deletedAt: null };
     commitState((prev) => ({
       ...prev,
       settings: {
         ...prev.settings,
-        categories: [...prev.settings.categories, cat],
+        updatedAt: ts,
+        categories: [...prev.settings.categories, stamped],
       },
     }));
     showToast(`Added category "${cat.name}"`);
   };
 
   const handleRemoveCategory = (id: string) => {
+    const ts = nowIso();
     commitState((prev) => ({
       ...prev,
       settings: {
         ...prev.settings,
-        categories: prev.settings.categories.filter((c) => c.id !== id),
+        updatedAt: ts,
+        categories: prev.settings.categories.map((c) =>
+          c.id === id ? { ...c, deletedAt: ts, updatedAt: ts } : c,
+        ),
       },
     }));
   };
 
-  const handleImportXlsx = async () => {
-    try {
-      const imported = await importFromWorkbook();
-      commitState((prev) => ({
-        ...prev,
-        isDemoData: false,
-        transactions: imported.transactions,
-      }));
-      showToast(`Imported ${imported.transactions.length} transactions from Excel`);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Excel import failed');
+  const handleCloudSignIn = async (email: string, password: string) => {
+    const user = await signInCloud(email, password);
+    setCloudUserId(user.id);
+    cloudUserIdRef.current = user.id;
+    setCloudEmail(user.email ?? email);
+    setCloudError(null);
+    await runCloudSync(true, user.id);
+    showToast('Signed in & synced with Supabase');
+  };
+
+  const handleCloudSignOut = async () => {
+    await signOutCloud();
+    setCloudUserId(null);
+    cloudUserIdRef.current = null;
+    setCloudEmail(null);
+    setCloudError(null);
+    setCloudStatus('signed_out');
+    showToast('Signed out — local data kept safely');
+  };
+
+  const handleCloudSyncNow = async () => {
+    await runCloudSync(true);
+    if (typeof navigator !== 'undefined' && navigator.onLine) {
+      showToast('Cloud sync complete');
     }
   };
 
-  const handleExportXlsx = async () => {
+  const handleExportJson = () => {
+    const ok = downloadJsonBackup(state);
+    if (ok) {
+      showToast(isNative ? 'Choose where to save or share backup' : 'JSON backup downloaded');
+    } else {
+      showToast('Could not export JSON backup');
+    }
+  };
+
+  const handleImportJson = async (file: File) => {
     try {
-      const res = await exportToWorkbook();
-      showToast(`Synced to Excel (backup saved: ${res.backup})`);
+      const incoming = await parseJsonBackupFile(file);
+      commitState((prev) => mergeStates(prev, incoming));
+      showToast(`Merged backup (${incoming.transactions.length} tx, ${incoming.savingsGoals.length} goals)`);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Excel sync failed');
+      showToast(err instanceof Error ? err.message : 'JSON import failed');
     }
   };
 
   const handleClearToFresh = () => {
-    const fresh = createEmptyState();
+    const confirmed = window.confirm(
+      'Reset ALL transactions, savings goals, and custom categories to start fresh?',
+    );
+    if (!confirmed) return;
+    const fresh = migrateState(createEmptyState());
     setState(fresh);
+    stateRef.current = fresh;
     void saveStateToServer(fresh);
-    const currentMonth = new Date().toISOString().slice(0, 7);
+    const currentMonth = getLocalYearMonth();
     setFilters((prev) => ({
       ...prev,
       selectedMonth: currentMonth,
       selectedYear: currentMonth.slice(0, 4),
     }));
-    showToast('Cleared sample transactions — ready for your real entries');
+    showToast('Cleared all data — ready for your real entries');
   };
 
   const handleLoadSampleData = () => {
-    const sample = createSampleState();
+    const sample = migrateState(createSampleState());
     setState(sample);
+    stateRef.current = sample;
     void saveStateToServer(sample);
     setFilters((prev) => ({
       ...prev,
@@ -267,11 +541,11 @@ export function App() {
         : filters.selectedMonth;
 
   return (
-    <div className="ag-safe-area relative min-h-screen">
+    <div className={`${safeAreaClass} relative min-h-screen w-full overflow-x-hidden`}>
       {/* Fixed Obsidian-Navy Circuit Backdrop */}
       <div className="ag-shell-bg" aria-hidden="true" />
 
-      <div className="relative z-10 flex min-h-screen">
+      <div className="relative z-10 flex min-h-screen w-full min-w-0">
         {/* Desktop Fixed 240px Left Sidebar */}
         <aside className="ag-sidebar fixed inset-y-0 left-0 z-30 hidden w-[240px] flex-col justify-between p-5 lg:flex">
           <div>
@@ -312,26 +586,69 @@ export function App() {
           </div>
 
           <div className="ag-glass-card rounded-xl p-3.5">
-            <div className="flex items-center gap-2">
-              <span
-                className={`h-2 w-2 rounded-full ${backendOnline ? 'ag-pulse-mint' : ''}`}
-                style={{ backgroundColor: backendOnline ? 'var(--accent-mint)' : 'var(--accent-amber)' }}
-              />
-              <span
-                className="ag-tabular text-[11px] font-semibold"
-                style={{ color: backendOnline ? 'var(--accent-mint)' : 'var(--accent-amber)' }}
-              >
-                {backendOnline ? 'SYS // SYNCED' : 'LOCAL // CACHED'}
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    cloudStatus === 'synced' || (cloudStatus !== 'syncing' && backendOnline)
+                      ? 'ag-pulse-mint'
+                      : ''
+                  }`}
+                  style={{
+                    backgroundColor:
+                      cloudStatus === 'synced'
+                        ? 'var(--accent-mint)'
+                        : cloudStatus === 'syncing'
+                          ? 'var(--accent-cyan)'
+                          : cloudStatus === 'error'
+                            ? 'var(--accent-rose)'
+                            : 'var(--accent-amber)',
+                  }}
+                />
+                <span
+                  className="ag-tabular text-[10px] font-semibold"
+                  style={{
+                    color:
+                      cloudStatus === 'synced'
+                        ? 'var(--accent-mint)'
+                        : cloudStatus === 'syncing'
+                          ? 'var(--accent-cyan)'
+                          : cloudStatus === 'error'
+                            ? 'var(--accent-rose)'
+                            : 'var(--accent-amber)',
+                  }}
+                >
+                  {cloudStatus === 'synced'
+                    ? 'SYS // SYNCED'
+                    : cloudStatus === 'syncing'
+                      ? 'SYNCING...'
+                      : cloudStatus === 'offline'
+                        ? 'OFFLINE // QUEUED'
+                        : cloudStatus === 'error'
+                          ? 'SYNC // ERROR'
+                          : isNative
+                            ? 'OFFLINE // DEVICE'
+                            : 'LOCAL // READY'}
+                </span>
+              </div>
+              <span className="ag-tabular text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                v{APP_VERSION}
               </span>
             </div>
             <p className="mt-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-              {backendOnline ? 'Auto-saved locally' : 'Browser cache fallback'}
+              {cloudEmail
+                ? cloudEmail
+                : backendOnline
+                  ? 'Auto-saved locally'
+                  : isNative
+                    ? 'Saved on Android device'
+                    : 'Browser cache fallback'}
             </p>
           </div>
         </aside>
 
         {/* Main Workspace Area */}
-        <div className="flex min-h-screen flex-1 flex-col lg:pl-[240px]">
+        <div className="flex min-h-screen min-w-0 flex-1 flex-col lg:pl-[240px]">
           {/* Header Row */}
           <header
             className="sticky top-0 z-20 border-b backdrop-blur-xl"
@@ -350,7 +667,18 @@ export function App() {
                 <div>
                   <h2 className="text-lg font-bold leading-tight">{PAGE_TITLES[activeTab]}</h2>
                   <p className="text-[11px] lg:hidden" style={{ color: 'var(--text-muted)' }}>
-                    Anand Kumar · {backendOnline ? 'SYS // SYNCED' : 'LOCAL'}
+                    Anand Kumar ·{' '}
+                    {cloudStatus === 'synced'
+                      ? 'SYNCED'
+                      : cloudStatus === 'syncing'
+                        ? 'SYNCING...'
+                        : cloudStatus === 'offline'
+                          ? 'QUEUED'
+                          : isNative
+                            ? 'OFFLINE'
+                            : backendOnline
+                              ? 'LOCAL'
+                              : 'CACHED'}
                   </p>
                 </div>
               </div>
@@ -393,22 +721,26 @@ export function App() {
             {/* Filter Bar */}
             {(activeTab === 'dashboard' || activeTab === 'transactions') && (
               <div
-                className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2 border-t px-4 py-2.5 sm:px-6"
+                className="mx-auto flex max-w-6xl flex-col gap-2 border-t px-4 py-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:px-6"
                 style={{ borderColor: 'var(--border-subtle)' }}
               >
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="grid w-full grid-cols-3 gap-2 sm:flex sm:w-auto sm:flex-wrap sm:items-center">
                   <select
                     aria-label="Select period"
                     value={periodValue}
                     onChange={(e) => handlePeriodSelect(e.target.value)}
-                    className="ag-control ag-tabular cursor-pointer px-2.5 py-1.5 text-[11px] font-medium"
+                    className="ag-control ag-tabular min-w-0 w-full cursor-pointer truncate px-2 py-1.5 text-[11px] font-medium sm:w-auto sm:px-2.5"
                   >
                     {availableMonths.map((m) => (
                       <option key={m} value={m}>
                         {formatMonthLabel(m).replace(/(\w+)\s+(\d{4})/, (_, mon, yr) => `${mon.slice(0, 3)} ${yr}`)}
                       </option>
                     ))}
-                    <option value={`year:${filters.selectedYear}`}>Year: {filters.selectedYear}</option>
+                    {availableYears.map((yr) => (
+                      <option key={yr} value={`year:${yr}`}>
+                        Year: {yr}
+                      </option>
+                    ))}
                     <option value="all">All Time</option>
                   </select>
 
@@ -416,7 +748,7 @@ export function App() {
                     aria-label="Filter by context"
                     value={filters.context}
                     onChange={(e) => setFilters((f) => ({ ...f, context: e.target.value }))}
-                    className="ag-control ag-tabular cursor-pointer px-2.5 py-1.5 text-[11px] font-medium"
+                    className="ag-control ag-tabular min-w-0 w-full cursor-pointer truncate px-2 py-1.5 text-[11px] font-medium sm:w-auto sm:px-2.5"
                   >
                     <option value="All">All Contexts</option>
                     {state.settings.contexts.map((ctx) => (
@@ -435,31 +767,37 @@ export function App() {
                         paymentMode: e.target.value as 'All' | PaymentMode,
                       }))
                     }
-                    className="ag-control ag-tabular cursor-pointer px-2.5 py-1.5 text-[11px] font-medium"
+                    className="ag-control ag-tabular min-w-0 w-full cursor-pointer truncate px-2 py-1.5 text-[11px] font-medium sm:w-auto sm:px-2.5"
                   >
-                    <option value="All">Online + Cash</option>
+                    <option value="All">All Modes</option>
                     <option value="Online">Online Only</option>
                     <option value="Cash">Cash Only</option>
                   </select>
                 </div>
 
-                <div className="flex flex-1 items-center justify-end gap-2">
-                  <div className="relative max-w-[210px] flex-1">
-                    <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5" style={{ color: 'var(--text-muted)' }} />
-                    <input
-                      type="search"
-                      aria-label="Search transactions"
-                      value={searchQuery}
-                      onChange={(e) => {
-                        setSearchQuery(e.target.value);
-                        if (activeTab === 'dashboard' && e.target.value.trim()) {
-                          setActiveTab('transactions');
-                        }
-                      }}
-                      placeholder="Search..."
-                      className="ag-control w-full py-1.5 pl-8 pr-2.5 text-xs"
-                    />
-                  </div>
+                <div className="flex w-full items-center justify-between gap-2 sm:w-auto sm:flex-1 sm:justify-end">
+                  {activeTab === 'dashboard' ? (
+                    <div className="relative min-w-0 flex-1 sm:max-w-[210px]">
+                      <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5" style={{ color: 'var(--text-muted)' }} />
+                      <input
+                        type="search"
+                        aria-label="Search transactions"
+                        value={searchQuery}
+                        onChange={(e) => {
+                          setSearchQuery(e.target.value);
+                          if (e.target.value.trim()) {
+                            setActiveTab('transactions');
+                          }
+                        }}
+                        placeholder="Search..."
+                        className="ag-control w-full py-1.5 pl-8 pr-2.5 text-xs"
+                      />
+                    </div>
+                  ) : (
+                    <span className="ag-tabular text-[10px] uppercase tracking-wider sm:hidden" style={{ color: 'var(--text-muted)' }}>
+                      Filters active
+                    </span>
+                  )}
                   <button
                     type="button"
                     onClick={handleResetFilters}
@@ -477,8 +815,9 @@ export function App() {
           <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-5 pb-24 sm:px-6 lg:pb-8">
             {activeTab === 'dashboard' && (
               <DashboardView
-                state={state}
+                state={activeState}
                 filters={filters}
+                lightMode={lightMode}
                 onNavigate={setActiveTab}
                 onQuickAdd={() => {
                   setEditingTx(null);
@@ -488,7 +827,7 @@ export function App() {
             )}
             {activeTab === 'transactions' && (
               <TransactionsView
-                state={state}
+                state={activeState}
                 filters={filters}
                 externalQuery={searchQuery}
                 onExternalQueryChange={setSearchQuery}
@@ -501,13 +840,11 @@ export function App() {
                   setModalOpen(true);
                 }}
                 onDelete={handleDeleteTransaction}
-                onImportXlsx={handleImportXlsx}
-                onExportXlsx={handleExportXlsx}
               />
             )}
             {activeTab === 'savings' && (
               <SavingsView
-                state={state}
+                state={activeState}
                 onAddGoal={handleAddGoal}
                 onUpdateGoal={handleUpdateGoal}
                 onDeleteGoal={handleDeleteGoal}
@@ -515,14 +852,20 @@ export function App() {
             )}
             {activeTab === 'settings' && (
               <SettingsView
-                state={state}
-                xlsxExists={xlsxExists}
+                state={activeState}
+                cloudStatus={cloudStatus}
+                cloudEmail={cloudEmail}
+                lastSyncedAt={lastSyncedAt}
+                cloudError={cloudError}
+                onCloudSignIn={handleCloudSignIn}
+                onCloudSignOut={handleCloudSignOut}
+                onCloudSyncNow={handleCloudSyncNow}
                 onAddCategory={handleAddCategory}
                 onRemoveCategory={handleRemoveCategory}
                 onLoadSampleData={handleLoadSampleData}
                 onClearToFresh={handleClearToFresh}
-                onImportXlsx={handleImportXlsx}
-                onExportXlsx={handleExportXlsx}
+                onExportJson={handleExportJson}
+                onImportJson={handleImportJson}
               />
             )}
           </main>
@@ -532,7 +875,7 @@ export function App() {
       {/* Mobile Bottom Navigation Bar (Android / <=1023px) */}
       <nav
         aria-label="Mobile navigation"
-        className="ag-safe-area fixed inset-x-0 bottom-0 z-30 grid grid-cols-4 border-t px-2 py-1.5 backdrop-blur-xl lg:hidden"
+        className={`${safeAreaClass} fixed inset-x-0 bottom-0 z-30 grid grid-cols-4 border-t px-2 py-1.5 backdrop-blur-xl lg:hidden`}
         style={{
           backgroundColor: lightMode ? 'rgba(248, 250, 252, 0.94)' : 'rgba(8, 15, 30, 0.94)',
           borderColor: 'var(--border-subtle)',
@@ -559,7 +902,7 @@ export function App() {
 
       <QuickAddModal
         open={modalOpen}
-        settings={state.settings}
+        settings={activeState.settings}
         editingTx={editingTx}
         onClose={() => {
           setModalOpen(false);

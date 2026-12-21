@@ -1,15 +1,15 @@
 <div align="center">
   <img src="public/assets/logo_master.png" alt="Personal Finance Record Logo" width="110" />
   <h1>Personal Finance Record</h1>
-  <p><strong>Offline-first Windows desktop personal finance &amp; cash/online flow tracker.</strong></p>
+  <p><strong>Offline-first Windows &amp; Android personal finance tracker with optional Supabase two-way sync.</strong></p>
 
   <p>
+    <img src="https://img.shields.io/badge/Version-1.1.0-06B6D4?style=flat-square" alt="Version 1.1.0" />
     <img src="https://img.shields.io/badge/React-19.3-61DAFB?style=flat-square&logo=react&logoColor=white" alt="React 19" />
     <img src="https://img.shields.io/badge/TypeScript-5.9-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript" />
-    <img src="https://img.shields.io/badge/Tailwind_CSS-v4-06B6D4?style=flat-square&logo=tailwindcss&logoColor=white" alt="Tailwind CSS v4" />
+    <img src="https://img.shields.io/badge/Capacitor-9-119EFF?style=flat-square&logo=capacitor&logoColor=white" alt="Capacitor 9" />
     <img src="https://img.shields.io/badge/FastAPI-0.141-009688?style=flat-square&logo=fastapi&logoColor=white" alt="FastAPI" />
-    <img src="https://img.shields.io/badge/PyWebView-6.2-2563EB?style=flat-square" alt="PyWebView" />
-    <img src="https://img.shields.io/badge/Mode-Offline--First-10B981?style=flat-square" alt="Offline-First" />
+    <img src="https://img.shields.io/badge/Supabase-Optional_Sync-3FCF8E?style=flat-square&logo=supabase&logoColor=white" alt="Supabase Optional Sync" />
     <img src="https://img.shields.io/badge/License-MIT-F59E0B?style=flat-square" alt="MIT License" />
   </p>
 </div>
@@ -18,22 +18,22 @@
 
 ## Overview
 
-**Personal Finance Record** is a local-first desktop app built to track everyday **Online** (`UPI`, `Paytm`, `PhonePe`, `Debit Card`, `Net Banking`) and **Cash** transactions across customizable contexts (**Hostel**, **College**, **Home**) in `₹ INR`, with targeted savings goals and optional Excel (`.xlsx`) import/export.
+**Personal Finance Record** is an offline-first **Windows desktop & Android mobile** app built to track everyday **Online** (`UPI`, `Paytm`, `PhonePe`, `Debit Card`, `Net Banking`) and **Cash** flows across customizable contexts (**Hostel**, **College**, **Home**) in `₹ INR`, with savings goals, JSON backup & merge, and **optional** authenticated two-way sync via **Supabase**.
 
-> **Clean Public Release (`v1.0-offline`)** — No personal transaction records, savings goals, or spreadsheets are included in this repository. All user data is stored locally in `data/budget-data.json`, which is git-ignored.
+> **Clean Public Release (`v1.1.0`)** — No personal transaction records, savings goals, `.env` credentials, or Supabase project keys are included. Without a `.env` file, the app runs 100% offline out of the box.
 
 ---
 
 ## Key Features
 
-- **Antigravity Cobalt Glass UI** — Frosted liquid-glass cards over an obsidian-navy dot-matrix backdrop, `240px` desktop sidebar, responsive mobile bottom navigation bar, and Light/Dark theme toggle.
-- **100% Offline Bundled Fonts** — `@fontsource/inter`, `@fontsource/jetbrains-mono` (`tabular-nums` for currency alignment), and `@fontsource/plus-jakarta-sans` ship directly inside the build with zero external CDN requests.
-- **Separate Online & Cash Flows** — Tracks **Online Received / Spent / Balance** and **Cash Received / Spent / Cash in Hand** side-by-side alongside KPI cards (`Total Received`, `Total Spent`, `Net Balance`, `Total Saved`).
-- **Interactive Charts** — Recharts donut chart for category breakdowns and area/line composed chart for monthly cash-flow trends.
-- **Transactions Ledger & Quick Entry** — Fast entry modal from any screen, search, period/context/mode filters, inline edit and delete.
-- **Savings Goals** — Create custom goals with quick-deposit presets (`+₹500`, `+₹1,000`, `+₹2,500`) and custom **`+ Add` / `− Take`** controls clamped safely at `₹0`.
-- **Excel Workbook Sync** — Optional one-click import and export with `../Personal Expense Tracker.xlsx` via `openpyxl`, creating timestamped backups in `data/backups/` before writing.
-- **Native Windows Desktop App** — Opens inside a dedicated DPI-aware centered PyWebView window (no browser tabs or terminal window) with a custom multi-resolution icon, packaged via PyInstaller.
+- **Windows + Android (Single Codebase)** — Shared React/TypeScript UI packaged natively as a **Windows `.exe`** (`pywebview` + `PyInstaller`) and an **Android APK** (`Capacitor 9`).
+- **Offline-First Storage & Conflict-Safe Sync (`v2` Schema)** — UUID identifiers, `updatedAt` ISO timestamps, and `deletedAt` soft-delete tombstones enable deterministic last-write-wins merging across devices.
+- **Optional Supabase Cloud Sync** — Bring your own free Supabase project using [`supabase/migrations/001_init_personal_finance_sync.sql`](supabase/migrations/001_init_personal_finance_sync.sql) and `.env`. Protected with strict Row Level Security (`auth.uid() = user_id`), debounced auto-push, delta pulls, and offline queuing.
+- **Persistent Desktop & Mobile Sessions** — Windows uses a stable local port (`8765`, with fallback) and `private_mode=False` WebView2 storage (`data/webview`); Android stores sessions natively in `@capacitor/preferences`.
+- **JSON Backup & Device Merge** — Export or merge full sync-ready JSON snapshots offline (uses Android's native `FileProvider` share sheet on phones with zero extra native plugins).
+- **Antigravity Cobalt Glass UI** — Frosted liquid-glass cards, responsive desktop sidebar / mobile bottom navigation, Light & Dark themes, stacked mobile ledger cards, and 100% offline bundled `@fontsource/*` fonts.
+- **Separate Online & Cash Flows** — Tracks **Online Received / Spent / Balance** and **Cash Received / Spent / Cash in Hand** side-by-side with KPI cards, donut chart (`Online` / `Cash` breakdown), and monthly cash-flow trend chart.
+- **Savings Goals** — Quick deposits (`+₹500`, `+₹1,000`, `+₹2,500`) and custom **`+ Add` / `− Take`** controls clamped safely at `₹0`.
 
 ---
 
@@ -43,16 +43,16 @@
 | :--- | :--- |
 | **Frontend UI** | React `19.3`, TypeScript `5.9`, Vite `6.4`, Tailwind CSS `v4`, Recharts `2.15`, Lucide React |
 | **Offline Fonts** | `@fontsource/inter`, `@fontsource/jetbrains-mono`, `@fontsource/plus-jakarta-sans` |
-| **Local API & Excel** | Python `3.14`, FastAPI `0.141`, Uvicorn `0.53`, Pydantic `2.13`, `openpyxl` `3.1` |
-| **Desktop Shell** | `pywebview` `6.2` (Edge WebView2), `PyInstaller` `6.22` |
-| **Storage** | Atomic JSON (`data/budget-data.json`) with `localStorage` fallback (`anand_budget_dashboard_v1`) |
+| **Mobile Shell** | Capacitor `9` (`@capacitor/android`, `@capacitor/app`, `@capacitor/preferences`) |
+| **Desktop Backend** | Python `3.14`, FastAPI `0.141`, Uvicorn `0.53`, Pydantic `2.13`, `pywebview` `6.2`, `PyInstaller` `6.22` |
+| **Optional Cloud Sync** | `@supabase/supabase-js` with Postgres RLS + composite `(user_id, id)` primary keys |
 | **Testing** | `pytest` (`tests/test_server.py`) |
 
 ---
 
 ## Quick Start
 
-### 1. Clone & Install Dependencies
+### 1. Clone & Install
 ```powershell
 git clone https://github.com/Anandk05/Personal-Finance-Record.git
 cd Personal-Finance-Record
@@ -61,49 +61,60 @@ npm install
 pip install -r requirements.txt
 ```
 
-### 2. Build Frontend & Launch Desktop App
+### 2. Optional: Enable Your Own Supabase Cloud Sync
+Skip this step if you want **100% offline mode** (the app shows `LOCAL ONLY` cleanly with zero errors).
+
+1. Create a free project at [supabase.com](https://supabase.com).
+2. Run [`supabase/migrations/001_init_personal_finance_sync.sql`](supabase/migrations/001_init_personal_finance_sync.sql) in the **SQL Editor**.
+3. Create your account in **Authentication → Users → Add user → Create new user** (check **Auto Confirm User**).
+4. Copy `.env.example` to `.env` and fill in **your** project URL and **publishable** key (`NEVER` use `service_role` in client apps):
+   ```powershell
+   Copy-Item .env.example .env
+   ```
+
+### 3. Build Frontend & Run Desktop App
 ```powershell
 npm run build
 python "Personal Finance Record.py"
 ```
 
-### 3. Optional Browser Dev Mode
+### 4. Build Android APK (Capacitor)
 ```powershell
-# Terminal 1: FastAPI backend on http://127.0.0.1:8765
-python server.py
-
-# Terminal 2: Vite dev server on http://localhost:5173 (proxies /api)
-npm run dev
+npm run build
+npx cap copy android
+cd android
+.\gradlew.bat assembleDebug
 ```
+Or open the `android/` folder directly in **Android Studio** to run on a physical device or generate a signed release APK.
 
-### 4. Package Standalone Windows `.exe`
+### 5. Package Standalone Windows `.exe`
 ```powershell
 python -m PyInstaller --noconfirm --distpath dist_app --workpath build_app "Anand Personal Finance.spec"
 ```
 Output executable: `dist_app\Anand Personal Finance\Anand Personal Finance.exe`.
 
-### 5. Run Backend Tests
+### 6. Run Backend Tests
 ```powershell
 python -m pytest -v
 ```
 
 ---
 
-## Architecture & Privacy
+## Privacy & Security
 
-- All reads/writes happen locally on `127.0.0.1` with zero external analytics, telemetry, or cloud calls.
-- Saving executes an atomic temp-file swap (`os.replace`) into `data/budget-data.json`.
-- `.gitignore` excludes `/data/`, `*.xlsx`, `*.xls`, `.env`, `*.lnk`, and build artifacts so personal records never enter version control.
-- See [`PROJECT_BLUEPRINT.md`](PROJECT_BLUEPRINT.md) for the full technical architecture, data schema, and sync considerations.
+- **Local-first:** All data saves immediately to `data/budget-data.json` (Windows) or `@capacitor/preferences` (Android).
+- **Zero credentials in git:** `.gitignore` blocks `.env`, `/data/`, `data/webview/`, `android/local.properties`, `*.apk`, `*.xlsx`, and build outputs.
+- **Strict isolation:** Supabase tables revoke all `anon` access and enforce `(select auth.uid()) = user_id` RLS policies on every operation.
+- **No external telemetry or CDN calls:** All fonts, icons, and assets ship inside the bundle.
 
 ---
 
 ## Roadmap
 
 - [x] `v1.0-offline` — Offline Windows desktop release (Antigravity Cobalt Glass UI, offline fonts, custom icon)
-- [ ] Add UUIDs, `updatedAt`, and soft-delete tombstones for conflict-safe syncing
-- [ ] Android APK port via Capacitor (reusing existing responsive mobile layout & `mipmap-*` icon pack)
-- [ ] Authenticated Windows ↔ Android two-way sync
+- [x] UUIDs, `updatedAt`, and soft-delete tombstones for conflict-safe merging
+- [x] Android APK port via Capacitor (`v1.0.1`–`v1.0.4`, native `FileProvider` JSON backup share, mobile ledger cards)
+- [x] Authenticated Windows ↔ Android two-way sync via Supabase (`v1.1.0`, persistent desktop WebView2 session, in-app version badge)
 
 ---
 

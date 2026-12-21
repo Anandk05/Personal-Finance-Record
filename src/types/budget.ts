@@ -1,14 +1,19 @@
 export type TransactionType = 'Expense' | 'Income';
 export type PaymentMode = 'Online' | 'Cash';
 
-export interface CategoryDef {
+export interface SyncMeta {
+  updatedAt?: string; // ISO-8601 UTC timestamp
+  deletedAt?: string | null; // Soft-delete tombstone (null/undefined = active)
+}
+
+export interface CategoryDef extends SyncMeta {
   id: string;
   name: string;
   context: string; // 'Hostel' | 'College' | 'Home'
   type: TransactionType;
 }
 
-export interface Transaction {
+export interface Transaction extends SyncMeta {
   id: string;
   date: string; // YYYY-MM-DD
   type: TransactionType;
@@ -21,7 +26,7 @@ export interface Transaction {
   notes: string;
 }
 
-export interface SavingsGoal {
+export interface SavingsGoal extends SyncMeta {
   id: string;
   name: string;
   targetAmount: number;
@@ -36,11 +41,13 @@ export interface BudgetSettings {
   contexts: string[];
   appMethods: string[];
   categories: CategoryDef[];
+  updatedAt?: string;
 }
 
 export interface BudgetState {
-  version: number;
+  version: number; // 2 = sync-ready schema with updatedAt & deletedAt tombstones
   isDemoData: boolean;
+  updatedAt?: string;
   settings: BudgetSettings;
   transactions: Transaction[];
   savingsGoals: SavingsGoal[];

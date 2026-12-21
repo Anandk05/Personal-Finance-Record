@@ -1,4 +1,5 @@
 import { BudgetSettings, BudgetState, CategoryDef } from '../types/budget';
+import { nowIso, SYNC_SCHEMA_VERSION } from '../utils/sync';
 
 export const DEFAULT_CATEGORIES: CategoryDef[] = [
   // Hostel
@@ -34,10 +35,20 @@ export const DEFAULT_SETTINGS: BudgetSettings = {
 };
 
 export function createEmptyState(): BudgetState {
+  const ts = nowIso();
   return {
-    version: 1,
+    version: SYNC_SCHEMA_VERSION,
     isDemoData: false,
-    settings: DEFAULT_SETTINGS,
+    updatedAt: ts,
+    settings: {
+      ...DEFAULT_SETTINGS,
+      updatedAt: ts,
+      categories: DEFAULT_CATEGORIES.map((c) => ({
+        ...c,
+        updatedAt: ts,
+        deletedAt: null,
+      })),
+    },
     transactions: [],
     savingsGoals: [],
   };

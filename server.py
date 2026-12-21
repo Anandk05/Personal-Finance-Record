@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import sys
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +37,7 @@ DIST_DIR = BUNDLE_DIR / "dist"
 XLSX_PATH = BASE_DIR.parent / "Personal Expense Tracker.xlsx"
 
 EXCLUDED_LEGACY_CATEGORIES = {"Laundry & Cleaning", "College Bus / Commute"}
+XLSX_ID_NAMESPACE = uuid.UUID("7f3b5c1a-4f10-4b88-9b7a-7e3e4d2d1b20")
 
 DEFAULT_CATEGORIES: list[dict[str, str]] = [
     {"id": "exp-mess", "name": "Mess / Canteen / Snacks", "context": "Hostel", "type": "Expense"},
@@ -111,6 +113,7 @@ def import_from_xlsx(xlsx_path: Path = XLSX_PATH) -> dict[str, Any]:
 
     if "Transactions" in wb.sheetnames:
         ws_tx = wb["Transactions"]
+        seen_signatures: dict[str, int] = {}
         for row_idx in range(3, ws_tx.max_row + 1):
             date_val = ws_tx.cell(row_idx, 1).value
             tx_type = ws_tx.cell(row_idx, 2).value
@@ -130,18 +133,32 @@ def import_from_xlsx(xlsx_path: Path = XLSX_PATH) -> dict[str, Any]:
             except (TypeError, ValueError):
                 continue
 
+            norm_date = _normalize_date(date_val)
+            norm_type = "Income" if str(tx_type).strip().lower() == "income" else "Expense"
+            norm_ctx = str(context or "Home").strip()
+            norm_cat = str(category or "Other / Miscellaneous").strip()
+            norm_mode = "Cash" if str(payment_mode).strip().lower() == "cash" else "Online"
+            norm_app = str(app_method or "UPI").strip()
+            norm_desc = str(description or "").strip()
+            norm_notes = str(notes or "").strip()
+
+            base_sig = f"{norm_date}|{norm_type}|{norm_ctx}|{norm_cat}|{norm_mode}|{norm_desc}|{num_amount:.2f}"
+            occurrence = seen_signatures.get(base_sig, 0)
+            seen_signatures[base_sig] = occurrence + 1
+            stable_id = f"tx-{uuid.uuid5(XLSX_ID_NAMESPACE, f'{base_sig}|{occurrence}')}"
+
             transactions.append(
                 {
-                    "id": f"xlsx-{row_idx}",
-                    "date": _normalize_date(date_val),
-                    "type": "Income" if str(tx_type).strip().lower() == "income" else "Expense",
-                    "context": str(context or "Home").strip(),
-                    "category": str(category or "Other / Miscellaneous").strip(),
-                    "paymentMode": "Cash" if str(payment_mode).strip().lower() == "cash" else "Online",
-                    "appMethod": str(app_method or "UPI").strip(),
-                    "description": str(description or "").strip(),
+                    "id": stable_id,
+                    "date": norm_date,
+                    "type": norm_type,
+                    "context": norm_ctx,
+                    "category": norm_cat,
+                    "paymentMode": norm_mode,
+                    "appMethod": norm_app,
+                    "description": norm_desc,
                     "amount": num_amount,
-                    "notes": str(notes or "").strip(),
+                    "notes": norm_notes,
                 }
             )
 
@@ -187,7 +204,8 @@ def export_to_xlsx(state: dict[str, Any], target_month: str | None = None, xlsx_
             for c in range(1, 10):
                 ws_tx.cell(r, c).value = None
 
-        sorted_txs = sorted(state.get("transactions", []), key=lambda t: t.get("date", ""))
+        active_txs = [t for t in state.get("transactions", []) if not t.get("deletedAt")]
+        sorted_txs = sorted(active_txs, key=lambda t: t.get("date", ""))
         for idx, tx in enumerate(sorted_txs[:998], start=3):
             ws_tx.cell(idx, 1).value = tx.get("date", "")
             ws_tx.cell(idx, 2).value = tx.get("type", "Expense")

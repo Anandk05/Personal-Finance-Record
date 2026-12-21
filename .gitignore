@@ -1,4 +1,4 @@
-# Local user data & Excel backups (never commit personal finances)
+# Local user data, WebView session, & backups (never commit personal finances)
 /data/
 *.xlsx
 *.xls
@@ -10,6 +10,15 @@ dist_app/
 build_app/
 *.tsbuildinfo
 
+# Android build artifacts & local SDK paths
+android/.gradle/
+android/build/
+android/app/build/
+android/app/src/main/assets/
+android/local.properties
+*.apk
+*.aab
+
 # Python cache & tests
 __pycache__/
 *.py[cod]
@@ -20,6 +29,7 @@ venv/
 # Secrets & local OS files
 .env
 .env.*
+!.env.example
 *.lnk
 *.log
 .DS_Store

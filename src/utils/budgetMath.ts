@@ -4,10 +4,26 @@ import {
   Transaction,
 } from '../types/budget';
 
+export function getLocalDateString(date: Date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function getLocalYearMonth(date: Date = new Date()): string {
+  return getLocalDateString(date).slice(0, 7);
+}
+
 export function formatINR(amount: number, symbol = '₹'): string {
-  const absVal = Math.abs(Math.round(amount));
-  const formatted = new Intl.NumberFormat('en-IN').format(absVal);
-  return amount < 0 ? `-${symbol}${formatted}` : `${symbol}${formatted}`;
+  const rounded = Math.round((Number(amount) || 0) * 100) / 100;
+  const absVal = Math.abs(rounded);
+  const hasDecimals = Math.abs(absVal - Math.round(absVal)) > 0.001;
+  const formatted = new Intl.NumberFormat('en-IN', {
+    minimumFractionDigits: hasDecimals ? 2 : 0,
+    maximumFractionDigits: hasDecimals ? 2 : 0,
+  }).format(absVal);
+  return rounded < 0 ? `-${symbol}${formatted}` : `${symbol}${formatted}`;
 }
 
 export function getAvailableMonths(state: BudgetState): string[] {
@@ -17,8 +33,7 @@ export function getAvailableMonths(state: BudgetState): string[] {
       set.add(tx.date.slice(0, 7));
     }
   }
-  const current = new Date().toISOString().slice(0, 7);
-  set.add(current);
+  set.add(getLocalYearMonth());
   return Array.from(set).sort().reverse();
 }
 

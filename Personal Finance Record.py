@@ -51,11 +51,16 @@ def get_centered_window_bounds(
     return x, y, width, height
 
 
-def find_free_port() -> int:
-    """Bind an ephemeral localhost port and return it."""
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
+def find_free_port(preferred_port: int = 8765) -> int:
+    """Bind a stable localhost port for persistent WebView storage, falling back if busy."""
+    for candidate in (preferred_port, 0):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                sock.bind(("127.0.0.1", candidate))
+                return int(sock.getsockname()[1])
+        except OSError:
+            continue
+    raise RuntimeError("Could not bind a local port for the app server.")
 
 
 def wait_for_server(url: str, timeout: float = 12.0) -> bool:
@@ -115,7 +120,14 @@ def main() -> None:
 
     window.events.closed += on_closed
     icon_path = get_icon_path()
-    webview.start(debug=False, icon=str(icon_path) if icon_path else None)
+    storage_dir = server.DATA_DIR / "webview"
+    storage_dir.mkdir(parents=True, exist_ok=True)
+    webview.start(
+        debug=False,
+        private_mode=False,
+        storage_path=str(storage_dir),
+        icon=str(icon_path) if icon_path else None,
+    )
     uvicorn_server.should_exit = True
     api_thread.join(timeout=2.0)
 

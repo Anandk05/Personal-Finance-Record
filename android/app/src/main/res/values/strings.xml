@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Personal Finance Record</string>
+    <string name="title_activity_main">Personal Finance Record</string>
+    <string name="package_name">com.anandkumar.personalfinance</string>
+    <string name="custom_url_scheme">com.anandkumar.personalfinance</string>
+</resources>

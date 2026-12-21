@@ -35,6 +35,7 @@ import {
 interface DashboardViewProps {
   state: BudgetState;
   filters: DashboardFilters;
+  lightMode?: boolean;
   onNavigate: (tab: ActiveTab) => void;
   onQuickAdd: () => void;
 }
@@ -44,10 +45,22 @@ const DONUT_COLORS = ['#06b6d4', '#2563eb', '#10b981', '#f59e0b', '#38bdf8', '#6
 export const DashboardView: React.FC<DashboardViewProps> = ({
   state,
   filters,
+  lightMode = false,
   onNavigate,
   onQuickAdd,
 }) => {
   const sym = state.settings.currencySymbol;
+  const chartTooltipStyle: React.CSSProperties = {
+    backgroundColor: lightMode ? 'rgba(255, 255, 255, 0.96)' : 'rgba(8, 15, 30, 0.95)',
+    border: lightMode ? '1px solid rgba(15, 23, 42, 0.16)' : '1px solid rgba(56, 189, 248, 0.35)',
+    borderRadius: '12px',
+    color: lightMode ? '#0f172a' : '#f1f5f9',
+    fontSize: '12px',
+    fontFamily: 'JetBrains Mono, monospace',
+  };
+  const pieStroke = lightMode ? '#eef3f9' : 'rgba(6,11,22,0.9)';
+  const axisTickColor = lightMode ? '#475569' : '#94a3b8';
+  const gridStrokeColor = lightMode ? 'rgba(15,23,42,0.12)' : 'rgba(56,189,248,0.12)';
   const kpis = computeKpis(state, filters);
   const categoryRows = computeCategorySpending(state, filters);
   const trendData = computeMonthlyTrend(state, filters);
@@ -216,7 +229,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <div className="ag-tabular mt-2 text-2xl font-bold sm:text-3xl" style={{ color: 'var(--accent-amber)' }}>
             {formatINR(kpis.totalSavedGoals, sym)}
           </div>
-          <div className="mt-2.5 flex items-center justify-between text-[11px]">
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-1 text-[11px]">
             <span className="ag-tabular" style={{ color: 'var(--text-muted)' }}>
               {goalsProgressPct.toFixed(0)}% of {formatINR(kpis.totalGoalsTarget, sym)}
             </span>
@@ -437,7 +450,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       innerRadius={56}
                       outerRadius={82}
                       paddingAngle={3}
-                      stroke="rgba(6,11,22,0.9)"
+                      stroke={pieStroke}
                       strokeWidth={2}
                     >
                       {chartCategories.map((entry, idx) => (
@@ -445,34 +458,40 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       ))}
                     </Pie>
                     <Tooltip
-                      formatter={(value: number, name: string) => [formatINR(value, sym), name]}
-                      contentStyle={{
-                        backgroundColor: 'rgba(8, 15, 30, 0.95)',
-                        border: '1px solid rgba(56, 189, 248, 0.35)',
-                        borderRadius: '12px',
-                        color: '#f1f5f9',
-                        fontSize: '12px',
-                        fontFamily: 'JetBrains Mono, monospace',
+                      formatter={(value: number, name: string, item: { payload?: { online?: number; cash?: number } }) => {
+                        const online = item.payload?.online ?? 0;
+                        const cash = item.payload?.cash ?? 0;
+                        return [
+                          `${formatINR(value, sym)} (On: ${formatINR(online, sym)} · Cash: ${formatINR(cash, sym)})`,
+                          name,
+                        ];
                       }}
+                      contentStyle={chartTooltipStyle}
                     />
                   </PieChart>
                 </ResponsiveContainer>
               </div>
-              <div className="space-y-2">
+              <div className="space-y-2.5">
                 {chartCategories.slice(0, 6).map((row, idx) => (
-                  <div key={row.key} className="flex items-center justify-between gap-2 text-xs">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <span
-                        className="h-2.5 w-2.5 shrink-0 rounded-full"
-                        style={{ backgroundColor: DONUT_COLORS[idx % DONUT_COLORS.length] }}
-                      />
-                      <span className="truncate" style={{ color: 'var(--text-secondary)' }}>
-                        {row.category}
+                  <div key={row.key} className="space-y-0.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span
+                          className="h-2.5 w-2.5 shrink-0 rounded-full"
+                          style={{ backgroundColor: DONUT_COLORS[idx % DONUT_COLORS.length] }}
+                        />
+                        <span className="truncate font-medium" style={{ color: 'var(--text-secondary)' }}>
+                          {row.category}
+                        </span>
+                      </div>
+                      <span className="ag-tabular shrink-0 font-semibold">
+                        {formatINR(row.actual, sym)}
                       </span>
                     </div>
-                    <span className="ag-tabular shrink-0 font-semibold">
-                      {formatINR(row.actual, sym)}
-                    </span>
+                    <div className="ag-tabular flex justify-end gap-2 text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                      <span style={{ color: 'var(--accent-cyan)' }}>On {formatINR(row.online, sym)}</span>
+                      <span style={{ color: 'var(--accent-amber)' }}>Cash {formatINR(row.cash, sym)}</span>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -527,22 +546,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       <stop offset="95%" stopColor="#2563eb" stopOpacity={0.02} />
                     </linearGradient>
                   </defs>
-                  <CartesianGrid strokeDasharray="3 3" stroke="rgba(56,189,248,0.12)" vertical={false} />
-                  <XAxis dataKey="label" tick={{ fill: '#94a3b8', fontSize: 11, fontFamily: 'JetBrains Mono, monospace' }} />
+                  <CartesianGrid strokeDasharray="3 3" stroke={gridStrokeColor} vertical={false} />
+                  <XAxis dataKey="label" tick={{ fill: axisTickColor, fontSize: 11, fontFamily: 'JetBrains Mono, monospace' }} />
                   <YAxis
-                    tick={{ fill: '#94a3b8', fontSize: 11, fontFamily: 'JetBrains Mono, monospace' }}
+                    tick={{ fill: axisTickColor, fontSize: 11, fontFamily: 'JetBrains Mono, monospace' }}
                     tickFormatter={(v) => `₹${v}`}
                   />
                   <Tooltip
                     formatter={(value: number, name: string) => [formatINR(value, sym), name]}
-                    contentStyle={{
-                      backgroundColor: 'rgba(8, 15, 30, 0.95)',
-                      border: '1px solid rgba(56, 189, 248, 0.35)',
-                      borderRadius: '12px',
-                      color: '#f1f5f9',
-                      fontSize: '12px',
-                      fontFamily: 'JetBrains Mono, monospace',
-                    }}
+                    contentStyle={chartTooltipStyle}
                   />
                   <Legend wrapperStyle={{ fontSize: '12px' }} />
                   <Area type="monotone" dataKey="income" name="Received" stroke="#10b981" fill="url(#agIncomeArea)" strokeWidth={2} />

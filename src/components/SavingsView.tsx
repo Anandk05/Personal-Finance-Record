@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Minus, PiggyBank, Plus, Trash2 } from 'lucide-react';
 import { BudgetState, SavingsGoal } from '../types/budget';
 import { formatINR } from '../utils/budgetMath';
+import { generateId, nowIso } from '../utils/sync';
 
 interface SavingsViewProps {
   state: BudgetState;
@@ -32,12 +33,14 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
     const target = Number(targetAmount);
     if (!name.trim() || !target || target <= 0) return;
     onAddGoal({
-      id: `goal-${Date.now()}`,
+      id: generateId('goal'),
       name: name.trim(),
       targetAmount: target,
       savedAmount: Math.max(0, Number(savedAmount) || 0),
       targetDate,
       notes: notes.trim(),
+      updatedAt: nowIso(),
+      deletedAt: null,
     });
     setName('');
     setTargetAmount('');

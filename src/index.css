@@ -2,6 +2,7 @@
 @import "tailwindcss";
 
 :root {
+  color-scheme: dark;
   --bg-canvas-end: #081226;
   --bg-surface: rgba(15, 29, 54, 0.72);
   --border-subtle: rgba(56, 189, 248, 0.22);
@@ -14,6 +15,7 @@
 }
 
 html.light {
+  color-scheme: light;
   --bg-canvas: #eef3f9;
   --bg-canvas-end: #e2e8f0;
   --bg-sidebar: #f8fafc;
@@ -44,10 +46,20 @@ body {
   margin: 0;
   padding: 0;
   min-height: 100%;
+  overflow-x: hidden;
+  touch-action: manipulation;
   background-color: var(--bg-canvas);
   color: var(--text-primary);
   font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   -webkit-font-smoothing: antialiased;
+}
+
+@media (max-width: 1023px) {
+  input,
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
 }
 
 h1,
@@ -310,21 +322,34 @@ html.light .ag-nav-idle:hover {
 }
 
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 6px;
+  height: 6px;
 }
 
 ::-webkit-scrollbar-track {
-  background: var(--bg-canvas);
+  background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(56, 189, 248, 0.25);
+  background: rgba(56, 189, 248, 0.28);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(6, 182, 212, 0.48);
+  background: rgba(6, 182, 212, 0.5);
+}
+
+/* Hide visible scrollbar chrome on touch/mobile while keeping smooth scrolling */
+@media (max-width: 1023px) {
+  * {
+    scrollbar-width: none;
+  }
+
+  *::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

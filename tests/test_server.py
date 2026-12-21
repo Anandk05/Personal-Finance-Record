@@ -89,6 +89,19 @@ def test_xlsx_export_and_import_roundtrip(tmp_path: Path, monkeypatch: pytest.Mo
                 "amount": 120,
                 "notes": "",
             },
+            {
+                "id": "tx-deleted",
+                "date": "2026-12-19",
+                "type": "Expense",
+                "context": "Hostel",
+                "category": "Mess / Canteen / Snacks",
+                "paymentMode": "Cash",
+                "appMethod": "Cash",
+                "description": "Should not export",
+                "amount": 999,
+                "notes": "",
+                "deletedAt": "2026-12-20T10:00:00.000Z",
+            },
         ],
         "monthlyPlans": {
             "2026-12": {
@@ -101,7 +114,10 @@ def test_xlsx_export_and_import_roundtrip(tmp_path: Path, monkeypatch: pytest.Mo
     assert (backup_dir / backup_name).exists()
 
     imported = server.import_from_xlsx(xlsx_file)
+    imported_again = server.import_from_xlsx(xlsx_file)
     assert len(imported["transactions"]) == 2
+    assert imported["transactions"][0]["id"].startswith("tx-")
+    assert [t["id"] for t in imported["transactions"]] == [t["id"] for t in imported_again["transactions"]]
     assert imported["transactions"][0]["paymentMode"] == "Cash"
     assert imported["transactions"][0]["type"] == "Income"
     assert "Hostel::Laundry & Cleaning" not in imported["expenseBudgets"]
