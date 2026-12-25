@@ -27,11 +27,15 @@ import {
   getAvailableYears,
   getLocalYearMonth,
 } from './utils/budgetMath';
+import type { ExportFilterOptions } from './utils/exportFilters';
 import { APP_VERSION } from './constants/appVersion';
 import {
+  type BackupSummary,
+  createBackupSnapshot,
   downloadJsonBackup,
   loadInitialState,
   parseJsonBackupFile,
+  readBackupSnapshot,
   saveStateToServer,
 } from './services/api';
 import {
@@ -55,6 +59,12 @@ import { TransactionsView } from './components/TransactionsView';
 import { SavingsView } from './components/SavingsView';
 import { SettingsView } from './components/SettingsView';
 import { QuickAddModal } from './components/QuickAddModal';
+import { CsvImportModal } from './components/CsvImportModal';
+import {
+  type CsvImportCandidate,
+  candidateToTransaction,
+  parseBankCsv,
+} from './utils/csvImport';
 
 const NAV_ITEMS: {
   id: ActiveTab;
@@ -93,6 +103,10 @@ export function App() {
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
+  const [csvImportOpen, setCsvImportOpen] = useState(false);
+  const [csvFileName, setCsvFileName] = useState('');
+  const [csvCandidates, setCsvCandidates] = useState<CsvImportCandidate[]>([]);
+  const [csvWarnings, setCsvWarnings] = useState<string[]>([]);
 
   const modalOpenRef = useRef(modalOpen);
   const activeTabRef = useRef(activeTab);
@@ -317,13 +331,47 @@ export function App() {
   };
 
   const commitState = (updater: (prev: BudgetState) => BudgetState) => {
-    setState((prev) => {
-      if (!prev) return prev;
-      const next = updater(prev);
-      stateRef.current = next;
-      void saveStateToServer(next);
-      return next;
-    });
+    const prev = stateRef.current;
+    if (!prev) return;
+    const next = updater(prev);
+    stateRef.current = next;
+    setState(next);
+    void saveStateToServer(next);
+    scheduleCloudSync();
+  };
+
+  const replaceState = (replacement: BudgetState) => {
+    const previous = stateRef.current;
+    const stamp = nowIso();
+    const activeStamp = new Date(Date.parse(stamp) + 1).toISOString();
+    const next = migrateState(replacement);
+    const withTombstones = <T extends { id: string; updatedAt?: string; deletedAt?: string | null }>(
+      oldItems: T[],
+      newItems: T[],
+    ): T[] => {
+      const newIds = new Set(newItems.map((item) => item.id));
+      const removed = oldItems
+        .filter((item) => !newIds.has(item.id))
+        .map((item) => ({ ...item, updatedAt: stamp, deletedAt: stamp }));
+      const active = newItems.map((item) => ({ ...item, updatedAt: activeStamp, deletedAt: null }));
+      return [...removed, ...active];
+    };
+    const saved: BudgetState = previous
+      ? {
+          ...next,
+          updatedAt: activeStamp,
+          settings: {
+            ...next.settings,
+            updatedAt: activeStamp,
+            categories: withTombstones(previous.settings.categories, next.settings.categories),
+          },
+          transactions: withTombstones(previous.transactions, next.transactions),
+          savingsGoals: withTombstones(previous.savingsGoals, next.savingsGoals),
+        }
+      : next;
+    stateRef.current = saved;
+    setState(saved);
+    void saveStateToServer(saved);
     scheduleCloudSync();
   };
 
@@ -474,15 +522,81 @@ export function App() {
     }
   };
 
+  const handleImportCsv = async (file: File) => {
+    const current = stateRef.current;
+    if (!current) return;
+    try {
+      const text = await file.text();
+      const parsed = parseBankCsv(text, selectActiveState(current).transactions, current.settings);
+      setCsvFileName(file.name);
+      setCsvCandidates(parsed.candidates);
+      setCsvWarnings(parsed.warnings);
+      setCsvImportOpen(true);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'CSV import failed');
+    }
+  };
+
+  const handleConfirmCsvImport = () => {
+    const selected = csvCandidates.filter((row) => row.selected).map(candidateToTransaction);
+    if (selected.length === 0) return;
+    commitState((prev) => ({
+      ...prev,
+      isDemoData: false,
+      transactions: [...selected, ...prev.transactions],
+    }));
+    const months = getAvailableMonths({
+      ...activeState,
+      transactions: [...selected, ...activeState.transactions],
+    });
+    if (months.length > 0) {
+      setFilters((prev) => ({
+        ...prev,
+        selectedMonth: months[0],
+        selectedYear: months[0].slice(0, 4),
+      }));
+    }
+    setCsvImportOpen(false);
+    setCsvCandidates([]);
+    setCsvWarnings([]);
+    showToast(`Imported ${selected.length} transaction${selected.length === 1 ? '' : 's'} from CSV`);
+  };
+
+  const handleCreateBackup = async (): Promise<BackupSummary> => {
+    const current = stateRef.current;
+    if (!current) {
+      throw new Error('App data is still loading.');
+    }
+    const created = await createBackupSnapshot(current, 'manual');
+    showToast('Manual backup saved');
+    return created;
+  };
+
+  const handleRestoreBackup = async (backup: BackupSummary): Promise<void> => {
+    const current = stateRef.current;
+    if (!current) {
+      throw new Error('App data is still loading.');
+    }
+    const restored = await readBackupSnapshot(backup.id);
+    await createBackupSnapshot(current, 'before-restore');
+    replaceState(restored);
+    const months = getAvailableMonths(selectActiveState(restored));
+    if (months.length > 0) {
+      setFilters((prev) => ({
+        ...prev,
+        selectedMonth: months[0],
+        selectedYear: months[0].slice(0, 4),
+      }));
+    }
+    showToast('Backup restored — safety snapshot saved');
+  };
+
   const handleClearToFresh = () => {
     const confirmed = window.confirm(
       'Reset ALL transactions, savings goals, and custom categories to start fresh?',
     );
     if (!confirmed) return;
-    const fresh = migrateState(createEmptyState());
-    setState(fresh);
-    stateRef.current = fresh;
-    void saveStateToServer(fresh);
+    replaceState(createEmptyState());
     const currentMonth = getLocalYearMonth();
     setFilters((prev) => ({
       ...prev,
@@ -493,16 +607,31 @@ export function App() {
   };
 
   const handleLoadSampleData = () => {
-    const sample = migrateState(createSampleState());
-    setState(sample);
-    stateRef.current = sample;
-    void saveStateToServer(sample);
+    replaceState(createSampleState());
     setFilters((prev) => ({
       ...prev,
       selectedMonth: '2026-12',
       selectedYear: '2026',
     }));
     showToast('Sample student dataset loaded');
+  };
+
+  const handleExportExcel = (exportFilters?: Partial<ExportFilterOptions>) => {
+    void import('./services/exports').then(async ({ exportRecordsToExcel }) => {
+      await exportRecordsToExcel(activeState, exportFilters);
+      showToast(isNative ? 'Choose where to save or share the Excel file' : 'Excel file downloaded');
+    }).catch((err: unknown) => {
+      showToast(err instanceof Error ? err.message : 'Excel export failed');
+    });
+  };
+
+  const handleExportPdf = (exportFilters?: Partial<ExportFilterOptions>) => {
+    void import('./services/exports').then(async ({ exportRecordsToPdf }) => {
+      await exportRecordsToPdf(activeState, exportFilters);
+      showToast(isNative ? 'Choose where to save or share the PDF' : 'PDF downloaded');
+    }).catch((err: unknown) => {
+      showToast(err instanceof Error ? err.message : 'PDF export failed');
+    });
   };
 
   const handleResetFilters = () => {
@@ -866,6 +995,11 @@ export function App() {
                 onClearToFresh={handleClearToFresh}
                 onExportJson={handleExportJson}
                 onImportJson={handleImportJson}
+                onImportCsv={handleImportCsv}
+                onExportExcel={handleExportExcel}
+                onExportPdf={handleExportPdf}
+                onCreateBackup={handleCreateBackup}
+                onRestoreBackup={handleRestoreBackup}
               />
             )}
           </main>
@@ -909,6 +1043,21 @@ export function App() {
           setEditingTx(null);
         }}
         onSave={handleSaveTransaction}
+      />
+
+      <CsvImportModal
+        open={csvImportOpen}
+        fileName={csvFileName}
+        candidates={csvCandidates}
+        warnings={csvWarnings}
+        settings={activeState.settings}
+        onChangeCandidates={setCsvCandidates}
+        onCancel={() => {
+          setCsvImportOpen(false);
+          setCsvCandidates([]);
+          setCsvWarnings([]);
+        }}
+        onConfirm={handleConfirmCsvImport}
       />
 
       {toast && (

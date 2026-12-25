@@ -20,6 +20,7 @@ import com.getcapacitor.BridgeActivity;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
+import android.util.Base64;
 
 public class MainActivity extends BridgeActivity {
 
@@ -63,6 +64,47 @@ public class MainActivity extends BridgeActivity {
             } catch (Exception exc) {
                 runOnUiThread(() ->
                     Toast.makeText(MainActivity.this, "Could not export backup JSON", Toast.LENGTH_SHORT).show()
+                );
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public boolean shareFile(String rawFilename, String mimeType, String base64Content) {
+            try {
+                String safeName = (rawFilename == null || rawFilename.trim().isEmpty())
+                    ? "Personal Finance Records"
+                    : rawFilename.replaceAll("[^a-zA-Z0-9 ._-]", "_");
+                String safeMime = (mimeType == null || !mimeType.matches("[a-zA-Z0-9.+-]+/[a-zA-Z0-9.+-]+"))
+                    ? "application/octet-stream"
+                    : mimeType;
+                File exportDir = new File(getCacheDir(), "exports");
+                if (!exportDir.exists() && !exportDir.mkdirs()) {
+                    return false;
+                }
+                File outFile = new File(exportDir, safeName);
+                try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                    fos.write(Base64.decode(base64Content, Base64.DEFAULT));
+                }
+
+                Uri uri = FileProvider.getUriForFile(
+                    MainActivity.this,
+                    getPackageName() + ".fileprovider",
+                    outFile
+                );
+                runOnUiThread(() -> {
+                    Intent shareIntent = new Intent(Intent.ACTION_SEND);
+                    shareIntent.setType(safeMime);
+                    shareIntent.putExtra(Intent.EXTRA_STREAM, uri);
+                    shareIntent.putExtra(Intent.EXTRA_TITLE, safeName);
+                    shareIntent.setClipData(ClipData.newRawUri(safeName, uri));
+                    shareIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    startActivity(Intent.createChooser(shareIntent, "Save or Share Export"));
+                });
+                return true;
+            } catch (Exception exc) {
+                runOnUiThread(() ->
+                    Toast.makeText(MainActivity.this, "Could not export file", Toast.LENGTH_SHORT).show()
                 );
                 return false;
             }

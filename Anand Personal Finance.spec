@@ -29,6 +29,7 @@ exe = EXE(
     [],
     exclude_binaries=True,
     name='Anand Personal Finance',
+    version='desktop_version_info.txt',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

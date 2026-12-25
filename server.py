@@ -5,18 +5,19 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import re
 import shutil
 import sys
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import openpyxl
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 if getattr(sys, "frozen", False):
     BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
@@ -64,10 +65,73 @@ class ExportRequest(BaseModel):
     month: str | None = Field(default=None, description="Optional YYYY-MM month for Monthly Budget targets")
 
 
-app = FastAPI(title="Anand Budget Dashboard API", version="1.0.0")
+class SyncMetaPayload(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    updatedAt: str | None = None
+    deletedAt: str | None = None
+
+
+class CategoryPayload(SyncMetaPayload):
+    id: str
+    name: str
+    context: str
+    type: str
+
+
+class TransactionPayload(SyncMetaPayload):
+    id: str
+    date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    type: str
+    context: str
+    category: str
+    paymentMode: str
+    appMethod: str
+    description: str
+    amount: float = Field(ge=0)
+    notes: str = ""
+
+
+class SavingsGoalPayload(SyncMetaPayload):
+    id: str
+    name: str
+    targetAmount: float = Field(ge=0)
+    savedAmount: float = Field(ge=0)
+    targetDate: str = ""
+    notes: str = ""
+
+
+class SettingsPayload(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    ownerName: str
+    currencySymbol: str
+    contexts: list[str]
+    appMethods: list[str]
+    categories: list[CategoryPayload]
+    updatedAt: str | None = None
+
+
+class BudgetStatePayload(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    version: int
+    isDemoData: bool
+    settings: SettingsPayload
+    transactions: list[TransactionPayload]
+    savingsGoals: list[SavingsGoalPayload]
+    updatedAt: str | None = None
+
+
+class StateBackupCreatePayload(BaseModel):
+    kind: Literal["manual", "before-restore"] = "manual"
+    state: BudgetStatePayload
+
+
+app = FastAPI(title="Anand Budget Dashboard API", version="1.3.0")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origin_regex=r"^https?://(127\.0\.0\.1|localhost)(:\d+)?$",
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -89,6 +153,81 @@ def load_budget_data() -> dict[str, Any] | None:
         return json.loads(DATA_FILE.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise HTTPException(status_code=500, detail=f"Failed to read budget data: {exc}") from exc
+
+
+def _backup_summary(path: Path, payload: dict[str, Any]) -> dict[str, Any]:
+    state = payload.get("state", payload)
+    transactions = state.get("transactions", []) if isinstance(state, dict) else []
+    goals = state.get("savingsGoals", []) if isinstance(state, dict) else []
+    return {
+        "id": path.name,
+        "kind": payload.get("kind", "legacy"),
+        "createdAt": payload.get("createdAt") or dt.datetime.fromtimestamp(path.stat().st_mtime).astimezone().isoformat(),
+        "transactionCount": sum(1 for item in transactions if isinstance(item, dict) and not item.get("deletedAt")),
+        "goalCount": sum(1 for item in goals if isinstance(item, dict) and not item.get("deletedAt")),
+    }
+
+
+def _write_state_backup(state: dict[str, Any], kind: str, *, daily_date: dt.date | None = None) -> Path:
+    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    if kind == "daily" and daily_date is not None:
+        filename = f"budget-data-daily-{daily_date.isoformat()}.json"
+    else:
+        stamp = dt.datetime.now().astimezone().strftime("%Y%m%d_%H%M%S_%f")
+        filename = f"budget-data-{kind}-{stamp}.json"
+    path = BACKUP_DIR / filename
+    envelope = {
+        "format": "anand-personal-finance-backup",
+        "formatVersion": 1,
+        "kind": kind,
+        "createdAt": dt.datetime.now().astimezone().isoformat(),
+        "state": state,
+    }
+    atomic_write_json(path, envelope)
+    return path
+
+
+def _prune_state_backups(kind: str, keep: int) -> None:
+    candidates = sorted(
+        BACKUP_DIR.glob(f"budget-data-{kind}-*.json"),
+        key=lambda path: path.stat().st_mtime,
+        reverse=True,
+    )
+    for path in candidates[keep:]:
+        try:
+            path.unlink()
+        except OSError:
+            continue
+
+
+def _list_state_backups() -> list[dict[str, Any]]:
+    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    summaries: list[dict[str, Any]] = []
+    for path in BACKUP_DIR.glob("budget-data-*.json"):
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(payload, dict):
+                continue
+            summaries.append(_backup_summary(path, payload))
+        except (OSError, json.JSONDecodeError):
+            continue
+    return sorted(summaries, key=lambda item: item["createdAt"], reverse=True)
+
+
+def _load_state_backup(backup_id: str) -> dict[str, Any]:
+    if not re.fullmatch(r"budget-data-(?:daily|manual|before-restore)-[0-9_-]+\.json", backup_id):
+        raise HTTPException(status_code=400, detail="Invalid backup name")
+    path = BACKUP_DIR / backup_id
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Backup not found") from exc
+    except (OSError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=500, detail="Backup could not be read") from exc
+    state = payload.get("state", payload) if isinstance(payload, dict) else None
+    if not isinstance(state, dict) or not isinstance(state.get("transactions"), list) or not isinstance(state.get("settings"), dict):
+        raise HTTPException(status_code=400, detail="Backup file is invalid")
+    return state
 
 
 def _normalize_date(value: Any) -> str:
@@ -262,7 +401,6 @@ def health_check() -> dict[str, Any]:
         "status": "ok",
         "dataFileExists": DATA_FILE.exists(),
         "xlsxExists": XLSX_PATH.exists(),
-        "xlsxPath": str(XLSX_PATH),
     }
 
 
@@ -276,12 +414,39 @@ def get_data() -> dict[str, Any]:
 
 
 @app.put("/api/data")
-def put_data(payload: dict[str, Any]) -> dict[str, Any]:
+def put_data(payload: BudgetStatePayload) -> dict[str, Any]:
     """Persist full dashboard state atomically to JSON on disk."""
-    if not isinstance(payload, dict) or "transactions" not in payload or "settings" not in payload:
-        raise HTTPException(status_code=400, detail="Invalid budget state payload")
-    atomic_write_json(DATA_FILE, payload)
+    if DATA_FILE.exists():
+        daily_path = BACKUP_DIR / f"budget-data-daily-{dt.date.today().isoformat()}.json"
+        if not daily_path.exists():
+            previous = load_budget_data()
+            if previous is not None:
+                _write_state_backup(previous, "daily", daily_date=dt.date.today())
+                _prune_state_backups("daily", 30)
+    atomic_write_json(DATA_FILE, payload.model_dump(mode="json", exclude_none=True))
     return {"saved": True, "updatedAt": dt.datetime.now().isoformat()}
+
+
+@app.get("/api/backups")
+def list_backups() -> dict[str, Any]:
+    """List dated local state backups available for restore."""
+    return {"backups": _list_state_backups()}
+
+
+@app.post("/api/backups")
+def create_backup(payload: StateBackupCreatePayload) -> dict[str, Any]:
+    """Create a manual or pre-restore snapshot of the current app state."""
+    state = payload.state.model_dump(mode="json", exclude_none=True)
+    path = _write_state_backup(state, payload.kind)
+    _prune_state_backups(payload.kind, 20)
+    envelope = json.loads(path.read_text(encoding="utf-8"))
+    return {"backup": _backup_summary(path, envelope)}
+
+
+@app.get("/api/backups/{backup_id}")
+def get_backup(backup_id: str) -> dict[str, Any]:
+    """Return a selected state snapshot for the frontend restore flow."""
+    return {"state": _load_state_backup(backup_id)}
 
 
 @app.post("/api/xlsx/import")
